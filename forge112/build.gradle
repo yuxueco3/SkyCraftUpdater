@@ -1,8 +1,9 @@
 buildscript {
     repositories {
+        maven { url = "https://maven.minecraftforge.net" }
         maven { url = "https://files.minecraftforge.net/maven" }
-        jcenter()
         mavenCentral()
+        gradlePluginPortal()
     }
     dependencies {
         classpath "net.minecraftforge.gradle:ForgeGradle:4.1.+"
@@ -18,6 +19,10 @@ group = "${artifact_group}"
 archivesBaseName = "${artifact_basename}-${minecraft_version}"
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = "1.8"
+compileJava.options.encoding = "UTF-8"
+tasks.withType(JavaCompile) {
+    options.encoding = "UTF-8"
+}
 
 minecraft {
     mappings channel: "${mcp_channel}", version: "${mcp_mappings}"
@@ -70,6 +75,20 @@ shadowJar {
     packages.each { relocate(it, "org.skycraft.updater.shades.${it}") }
     classifier null
     configurations = [project.configurations.shade]
+
+    // 1.12.2 的 coremod 入口：必须在 mod 发现之前被 CoreModManager 读到。
+    // FMLCorePluginContainsFMLMod 少了的话这个 jar 会被排除出 mod 发现，@Mod 就没了。
+    manifest {
+        attributes "FMLCorePlugin": "org.skycraft.updater.forge.EarlyLoader",
+                   "FMLCorePluginContainsFMLMod": "true"
+    }
+}
+
+jar {
+    manifest {
+        attributes "FMLCorePlugin": "org.skycraft.updater.forge.EarlyLoader",
+                   "FMLCorePluginContainsFMLMod": "true"
+    }
 }
 
 reobf {

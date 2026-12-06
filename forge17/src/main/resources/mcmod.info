@@ -11,6 +11,7 @@
   "credits": "Made by SkyCraft dev team",
   "logoFile": "",
   "screenshots": [],
-  "dependencies": []
+  "dependencies": ["before:*"]
 }
 ]
+

@@ -4,10 +4,20 @@
 name: Java CI with Gradle
 
 on:
+  # 只在推 tag 时构建并发 Release；推普通提交不触发 CI
   push:
-    branches: [ master ]
-  pull_request:
-    branches: [ master ]
+    tags: [ '*' ]
+  # 手动触发（需要本文件先存在于默认分支上）
+  # 填 tag（例如 3.1.1）则构建后把 jar 传到该 tag 的 Release
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布到 Release 的 tag（留空 = 只构建不发布）'
+        required: false
+
+# 创建/更新 Release 需要写权限
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,13 +25,70 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v5
+
     - name: Set up JDK 8
-      uses: actions/setup-java@v2
+      uses: actions/setup-java@v5
       with:
         java-version: '8'
-        distribution: 'adopt'
+        distribution: 'temurin'
+
+    # ForgeGradle 4.1 写缓存文件时不建父目录，会直接抛 NoSuchFileException，
+    # 先把这三个目录建好（详见 README「已知构建坑」）
+    - name: Prepare ForgeGradle cache dirs
+      run: |
+        mkdir -p ~/.gradle/caches/forge_gradle/minecraft_user_repo/de/oceanlabs/mcp/mcp_config/1.12.2-20200226.224830
+        mkdir -p ~/.gradle/caches/forge_gradle/minecraft_user_repo/de/oceanlabs/mcp/mcp_config/1.16.5-20210115.111550
+        mkdir -p ~/.gradle/caches/forge_gradle/mcp_repo/de/oceanlabs/mcp/mcp_config/1.16.5
+
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
-    - name: Build with Gradle
-      run: ./gradlew build
+
+    - name: Build 1.7.10 / 1.12.2 / 1.16.5
+      run: ./gradlew --no-daemon :forge17:build :forge112:build :forge116:build
+
+    - name: Upload jars
+      uses: actions/upload-artifact@v7
+      with:
+        name: Updater-jars
+        path: |
+          forge17/build/libs/Updater-*.jar
+          forge112/build/libs/Updater-*.jar
+          forge116/build/libs/Updater-*.jar
+        if-no-files-found: error
+
+  # 推 tag 时自动建 Release；手动触发时填了 tag 也走这里
+  release:
+    needs: build
+    # 注意：显式判断事件类型，避免 push 分支时 inputs.tag 为空被误判成"要发布"
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Download jars
+      uses: actions/download-artifact@v8
+      with:
+        name: Updater-jars
+        path: dist
+
+    # 上传时用的是三个不同目录的 glob，artifact 里会保留相对仓库根目录的路径
+    # （dist/forge17/build/libs/xxx.jar 等），所以先摊平到 assets/ 再上传到 Release
+    - name: Flatten jars
+      run: |
+        mkdir -p assets
+        find dist -type f -name 'Updater-*.jar' -exec cp -v {} assets/ \;
+        count=$(ls -1 assets/*.jar 2>/dev/null | wc -l)
+        echo "找到 $count 个 jar"
+        ls -l assets
+        test "$count" -eq 3
+
+    - name: Create / update Release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ inputs.tag || github.ref_name }}
+        name: ${{ inputs.tag || github.ref_name }}
+        files: assets/Updater-*.jar
+        generate_release_notes: true
+        fail_on_unmatched_files: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

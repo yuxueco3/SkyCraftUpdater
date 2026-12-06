@@ -1,6 +1,7 @@
 buildscript {
     repositories {
-        jcenter()
+        mavenCentral()
+        gradlePluginPortal()
         mavenCentral()
     }
     dependencies {
@@ -16,13 +17,17 @@ group = "${artifact_group}"
 archivesBaseName = "${artifact_basename}-${minecraft_version}"
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = "1.8"
+compileJava.options.encoding = "UTF-8"
+compileTestJava.options.encoding = "UTF-8"
+tasks.withType(JavaCompile) {
+    options.encoding = "UTF-8"
+}
 
 repositories {
-    jcenter()
     mavenCentral()
     maven {
         name = "Forge maven"
-        url = "http://maven.minecraftforge.net/"
+        url = "https://maven.minecraftforge.net/"
         metadataSources { artifact() }
     }
     maven {
@@ -36,10 +41,21 @@ configurations {
     compile.extendsFrom shade
 }
 
+// RFB 的 API 只在编译期用：真实的类在 RFB（lwjgl3ify 的 forgePatches jar）里，
+// 打进插件 jar 会和 RFB 自己的类冲突，所以单独一个 source set 只进 compileClasspath。
+sourceSets {
+    rfbApi {
+        java.srcDir "src/rfbApi/java"
+    }
+}
+
+compileJava.dependsOn sourceSets.rfbApi.classesTaskName
+
 dependencies {
     compile "org.apache.logging.log4j:log4j-api:2.8.1"
     compile "io.netty:netty-all:4.1.9.Final"
     compile "net.minecraftforge:forge:${minecraft_version}-${forge_version}:universal"
+    compileOnly files(sourceSets.rfbApi.output)
     shade project(":common")
 }
 
@@ -76,6 +92,16 @@ processResources {
     }
 
     from(sourceSets.main.resources.srcDirs) {
+        include "META-INF/rfb-plugin/*.properties"
+
+        expand "version": project.version
+    }
+
+    from(sourceSets.main.resources.srcDirs) {
         exclude "mcmod.info"
+        exclude "META-INF/rfb-plugin/*.properties"
     }
 }
+
+
+

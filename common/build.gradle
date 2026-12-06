@@ -5,9 +5,10 @@ group = "${artifact_group}"
 archivesBaseName = "${artifact_basename}-common"
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = "1.8"
+compileJava.options.encoding = "UTF-8"
+compileTestJava.options.encoding = "UTF-8"
 
 repositories {
-    jcenter()
     mavenCentral()
     maven {
         name = "Spigot maven"
@@ -19,7 +20,7 @@ repositories {
     }
     maven {
         name "Velocity maven"
-        url = "https://repo.velocitypowered.com/snapshots/"
+        url = "https://repo.papermc.io/repository/maven-public/"
     }
 }
 
@@ -50,3 +51,5 @@ processResources {
         exclude "plugin.yml"
     }
 }
+
+

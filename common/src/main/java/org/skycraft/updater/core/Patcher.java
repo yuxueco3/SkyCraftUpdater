@@ -1,5 +1,6 @@
 package org.skycraft.updater.core;
 
+import com.google.gson.stream.JsonWriter;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.Toolkit;
@@ -7,17 +8,22 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLConnection;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.FileHandler;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -27,20 +33,41 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.ProgressMonitor;
 import javax.swing.SwingConstants;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.skycraft.updater.core.data.ClientData;
+import org.skycraft.updater.core.data.UpdateState;
 import org.skycraft.updater.translate.TranslateManager;
 import org.skycraft.updater.translate.TranslateMessage;
 
+/**
+ * 独立进程里执行的补丁器：接收父进程通过 stdin 传入的差异清单，
+ * 下载、校验、落盘，然后由父进程退出游戏。
+ *
+ * <p>协议 2（清单式更新）：下载地址 /v3/file?sha256=xxx，下载完成后强制校验 sha256，
+ * 校验通过才用原子移动替换目标文件，失败最多重试 {@value #MAX_ATTEMPTS} 次。
+ * 协议 1（旧版）：沿用 /download?hash= 与 md5，不做额外校验。</p>
+ */
 public final class Patcher implements Runnable {
+	/** 与 Updater 约定的 stdin 协议版本。 */
+	public static final int PROTOCOL_VERSION = 2;
+	/** 客户端日志文件名，落在 {@link ClientData#DIR} 下。 */
+	public static final String PATCHER_LOG = "skycraft-updater-patcher.log";
+
+	private static final int MAX_ATTEMPTS = 3;
+	/** 删除被占用的文件时最多重试几次、间隔多久。 */
+	private static final int DELETE_ATTEMPTS = 20;
+	private static final long DELETE_RETRY_MILLIS = 250L;
+
 	private final Logger logger;
 	private final TranslateManager translateManager;
 	private ProgressMonitor progressMonitor;
 	private volatile boolean cancelled;
 	private String serverIp;
 	private int serverPort;
+	private int protocolVersion = 1;
 	private Path filesPath;
 	private Map<Path, String> filesToRemove;
 	private Map<Path, String> filesToUpdate;
-	private Map<Path, Path> downloadedUpdates;
 
 	public Patcher(Logger logger) {
 		this.logger = logger;
@@ -74,6 +101,7 @@ public final class Patcher implements Runnable {
 				return;
 			}
 			startMonitor();
+			attachFileLogger();
 			logger.log(Level.INFO, TranslateMessage.of("patcher.log.waiting-minecraft").translate(translateManager));
 			try {
 				Thread.sleep(3000L);
@@ -83,20 +111,11 @@ public final class Patcher implements Runnable {
 					return;
 				}
 			}
-			if (!downloadUpdates()) {
+			if (!applyUpdates()) {
 				if (!cancelled) JOptionPane.showMessageDialog(
 					mainFrame,
 					TranslateMessage.of("patcher.download-error-dialog.message").translate(translateManager),
 					TranslateMessage.of("patcher.download-error-dialog.title").translate(translateManager),
-					JOptionPane.INFORMATION_MESSAGE
-				);
-				return;
-			}
-			if (!applyUpdates()) {
-				if (!cancelled) JOptionPane.showMessageDialog(
-					mainFrame,
-					TranslateMessage.of("patcher.apply-update-error-dialog.message").translate(translateManager),
-					TranslateMessage.of("patcher.apply-update-error-dialog.title").translate(translateManager),
 					JOptionPane.INFORMATION_MESSAGE
 				);
 				return;
@@ -114,7 +133,8 @@ public final class Patcher implements Runnable {
 	}
 
 	private boolean readInput() {
-		try	(DataInputStream stream = new DataInputStream(System.in)) {
+		try (DataInputStream stream = new DataInputStream(System.in)) {
+			protocolVersion = stream.readInt();
 			serverIp = stream.readUTF();
 			serverPort = stream.readInt();
 			filesPath = Paths.get(stream.readUTF());
@@ -144,8 +164,15 @@ public final class Patcher implements Runnable {
 		Thread monitorThread = new Thread(() -> {
 			progressMonitor.setProgress(0);
 			try {
-				while (patcherThread.isAlive() || !progressMonitor.isCanceled())
-					Thread.yield();
+				while (patcherThread.isAlive() || !progressMonitor.isCanceled()) {
+					try {
+						// 不要 Thread.yield() 空转，否则补丁期间会白烧一个核心
+						Thread.sleep(100L);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						break;
+					}
+				}
 			} finally {
 				if (progressMonitor.isCanceled()) {
 					cancelled = true;
@@ -158,166 +185,256 @@ public final class Patcher implements Runnable {
 		monitorThread.start();
 	}
 
-	private boolean downloadUpdates() {
-		downloadedUpdates = new HashMap<>();
-		progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.downloading-note")
-			.with("progress", downloadedUpdates.size())
-			.with("total", filesToUpdate.size())
+	private void updateProgress(int done, int total) {
+		if (progressMonitor == null) {
+			return;
+		}
+		int percent = total <= 0 ? 100 : (int) ((float) done / (float) total * 100f);
+		progressMonitor.setProgress(percent);
+		progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
+			.with("progress", done)
+			.with("total", total)
 			.translate(translateManager)
 		);
-		logger.log(Level.INFO, TranslateMessage.of("patcher.main-frame.progress.downloading-note")
-			.with("progress", downloadedUpdates.size())
-			.with("total", filesToUpdate.size())
-			.translate(translateManager)
-		);
-		try {
-			for (Map.Entry<Path, String> entry : filesToUpdate.entrySet()) {
-				Path downloadPath = Files.createTempFile(entry.getValue() + "_", ".jar");
-				if (!downloadUpdate(downloadPath, entry.getValue())) return false;
-				downloadedUpdates.put(entry.getKey(), downloadPath);
-				progressMonitor.setProgress((int) ((float) downloadedUpdates.size() / (float) filesToUpdate.size() * 50));
-				logger.log(Level.INFO, TranslateMessage.of("patcher.main-frame.progress.downloading-note")
-					.with("progress", downloadedUpdates.size())
-					.with("total", filesToUpdate.size())
-					.translate(translateManager)
-				);
-				progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.downloading-note")
-					.with("progress", downloadedUpdates.size())
-					.with("total", filesToUpdate.size())
-					.translate(translateManager)
-				);
-			}
-		}
-		catch (IOException e) {
-			logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.download-failed").translate(translateManager), e);
-			return false;
-		}
-		return true;
-	}
-
-	private boolean downloadUpdate(Path downloadPath, String hash) {
-		try (OutputStream out = Files.newOutputStream(downloadPath)) {
-			URLConnection connection = new URL("http", serverIp, serverPort, "/download?hash=" + URLEncoder.encode(hash, "UTF-8")).openConnection();
-			if (!(connection instanceof HttpURLConnection)) {
-				logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.download-failed").translate(translateManager));
-				return false;
-			}
-			HttpURLConnection http = (HttpURLConnection) connection;
-			try {
-				http.setRequestMethod("GET");
-				http.connect();
-				if (cancelled) {
-					logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
-					return false;
-				}
-				if (http.getResponseCode() != 200) {
-					logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.download-failed-with-code")
-						.with("code", http.getResponseCode())
-						.translate(translateManager)
-					);
-					return false;
-				}
-				try (InputStream in = http.getInputStream()) {
-					byte[] buffer = new byte[1024 * 64];
-					int len;
-					while ((len = in.read(buffer)) >= 0) {
-						if (cancelled) {
-							logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
-							return false;
-						}
-						out.write(buffer, 0, len);
-						if (cancelled) {
-							logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
-							return false;
-						}
-					}
-				}
-			} finally {
-				http.disconnect();
-			}
-		} catch (IOException e) {
-			logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.download-failed").translate(translateManager), e);
-			return false;
-		}
-		return true;
 	}
 
 	private boolean applyUpdates() {
-		progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-			.with("progress", 0)
-			.with("total", filesToRemove.size() + downloadedUpdates.size())
-			.translate(translateManager)
-		);
-		logger.log(Level.INFO, TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-			.with("progress", 0)
-			.with("total", filesToRemove.size() + downloadedUpdates.size())
-			.translate(translateManager)
-		);
+		int total = filesToRemove.size() + filesToUpdate.size();
+		logger.log(Level.INFO, "Applying " + total + " change(s), protocol " + protocolVersion);
+		updateProgress(0, total);
 
-		int progress = 0;
+		Set<String> written = new LinkedHashSet<>();
+		int done = 0;
 		try {
-			for (Map.Entry<Path, String> entry : filesToRemove.entrySet()) {
-				Path path = filesPath.resolve(entry.getKey());
-				logger.log(Level.INFO, TranslateMessage.of("patcher.log.removing-file")
-						.with("file", entry.getKey())
-						.translate(translateManager)
-				);
-				Files.deleteIfExists(path);
-				progress++;
-				progressMonitor.setProgress(50 + (int) ((float) progress / (float) (filesToRemove.size() + downloadedUpdates.size()) * 50));
-				progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-					.with("progress", progress)
-					.with("total", filesToRemove.size() + downloadedUpdates.size())
-					.translate(translateManager)
-				);
-				logger.log(Level.INFO, TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-					.with("progress", progress)
-					.with("total", filesToRemove.size() + downloadedUpdates.size())
-					.translate(translateManager)
-				);
+			// 先下载/替换，再删旧版本：万一下载失败，客户端的更新器本身还在，不至于把唯一的 jar 删没了
+			for (Map.Entry<Path, String> entry : filesToUpdate.entrySet()) {
+				if (cancelled) {
+					logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
+					writeApplied(written);
+					return false;
+				}
+				Path target = resolveTarget(entry.getKey());
+				if (target == null) {
+					continue;
+				}
+				logger.log(Level.INFO, TranslateMessage.of("patcher.log.updating-file")
+					.with("file", entry.getKey())
+					.translate(translateManager));
+				if (!downloadVerified(target, entry.getValue())) {
+					writeApplied(written);
+					return false;
+				}
+				written.add(entry.getKey().toString().replace('\\', '/'));
+				updateProgress(++done, total);
 			}
 
-			for (Map.Entry<Path, Path> entry : downloadedUpdates.entrySet()) {
-				Path path = filesPath.resolve(entry.getKey());
-				Path downloadedPath = filesPath.resolve(entry.getValue());
-				logger.log(Level.INFO, TranslateMessage.of("patcher.log.updating-file")
-						.with("file", entry.getKey())
-						.translate(translateManager)
-				);
-				Path parent = path.getParent();
-				if (parent != null) Files.createDirectories(parent);
-				Files.copy(downloadedPath, path, StandardCopyOption.REPLACE_EXISTING);
-				progress++;
-				progressMonitor.setProgress(50 + (int) ((float) progress / (float) (filesToRemove.size() + downloadedUpdates.size()) * 50));
-				progressMonitor.setNote(TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-					.with("progress", progress)
-					.with("total", filesToRemove.size() + downloadedUpdates.size())
-					.translate(translateManager)
-				);
-				logger.log(Level.INFO, TranslateMessage.of("patcher.main-frame.progress.apply-update-note")
-					.with("progress", progress)
-					.with("total", filesToRemove.size() + downloadedUpdates.size())
-					.translate(translateManager)
-				);
+			for (Map.Entry<Path, String> entry : filesToRemove.entrySet()) {
+				Path target = resolveTarget(entry.getKey());
+				if (target == null) {
+					continue;
+				}
+				logger.log(Level.INFO, TranslateMessage.of("patcher.log.removing-file")
+					.with("file", entry.getKey())
+					.translate(translateManager));
+				if (!deleteWithRetry(target)) {
+					logger.log(Level.SEVERE, "Could not delete " + target
+						+ " (still in use); the updater will retry on the next launch");
+				}
+				updateProgress(++done, total);
 			}
 		} catch (IOException e) {
 			logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.apply-update-failed").translate(translateManager), e);
+			writeApplied(written);
 			return false;
 		}
+		writeApplied(written);
 		return true;
+	}
+
+	/**
+	 * 记下这次确实写进磁盘的文件，下次启动用它区分"下载没生效"和"下载成功了但被别的程序改回去"。
+	 */
+	private void writeApplied(Set<String> written) {
+		if (filesPath == null) {
+			return;
+		}
+		Path report = ClientData.dir(filesPath).resolve(UpdateState.APPLIED_FILE);
+		try {
+			Path parent = report.toAbsolutePath().getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
+			try (Writer out = new OutputStreamWriter(Files.newOutputStream(report), StandardCharsets.UTF_8);
+				 JsonWriter json = new JsonWriter(out)) {
+				json.beginObject();
+				json.name("schema").value(UpdateState.SCHEMA);
+				json.name("written").beginArray();
+				for (String path : written) {
+					json.value(path);
+				}
+				json.endArray();
+				json.endObject();
+			}
+		} catch (IOException e) {
+			logger.log(Level.WARNING, "Could not write " + UpdateState.APPLIED_FILE, e);
+		}
+	}
+
+	/**
+	 * 删除文件，文件可能还被正在退出的游戏 JVM 占用，所以带重试。
+	 *
+	 * <p>更新器自己也是 mods/ 里的一个 jar，进程内删不掉它，只能靠这里在游戏退出后删。</p>
+	 */
+	private boolean deleteWithRetry(Path target) {
+		for (int attempt = 1; attempt <= DELETE_ATTEMPTS; attempt++) {
+			if (cancelled) {
+				return false;
+			}
+			try {
+				Files.deleteIfExists(target);
+				return true;
+			} catch (IOException e) {
+				if (attempt == DELETE_ATTEMPTS) {
+					logger.log(Level.WARNING, "Delete failed after " + attempt + " attempt(s): " + target, e);
+					return false;
+				}
+				try {
+					Thread.sleep(DELETE_RETRY_MILLIS);
+				} catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** 目标路径必须落在游戏目录内（防止清单/父进程给的路径带 {@code ..} 或绝对路径）。 */
+	private Path resolveTarget(Path relative) {
+		Path root = filesPath.toAbsolutePath().normalize();
+		Path target = root.resolve(relative).normalize();
+		if (!target.startsWith(root)) {
+			logger.log(Level.WARNING, "Refusing to touch a path outside the game directory: " + relative);
+			return null;
+		}
+		return target;
+	}
+
+	/** 下载到同目录的 .part，校验通过后原子替换目标文件。 */
+	private boolean downloadVerified(Path target, String expectedHash) throws IOException {
+		Path parent = target.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		Path part = target.resolveSibling(target.getFileName().toString() + ".part");
+
+		for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+			if (cancelled) {
+				logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
+				return false;
+			}
+			try {
+				if (!downloadTo(part, expectedHash)) {
+					return false;
+				}
+				if (protocolVersion < 2) {
+					moveIntoPlace(part, target);
+					return true;
+				}
+				String actual = sha256(part);
+				if (expectedHash.equalsIgnoreCase(actual)) {
+					moveIntoPlace(part, target);
+					logger.log(Level.INFO, "Verified and updated " + target.getFileName());
+					return true;
+				}
+				logger.log(Level.WARNING, "Hash mismatch for " + target.getFileName()
+					+ " (attempt " + attempt + "/" + MAX_ATTEMPTS + "): expected " + expectedHash + " but was " + actual);
+			} catch (IOException e) {
+				logger.log(Level.WARNING, "Download failed for " + target.getFileName()
+					+ " (attempt " + attempt + "/" + MAX_ATTEMPTS + ")", e);
+			} finally {
+				if (Files.exists(part) && !cancelled) {
+					Files.deleteIfExists(part);
+				}
+			}
+		}
+
+		logger.log(Level.SEVERE, "Giving up after " + MAX_ATTEMPTS + " attempt(s): " + target.getFileName());
+		return false;
+	}
+
+	private boolean downloadTo(Path destination, String hash) throws IOException {
+		String pathAndQuery = protocolVersion >= 2
+			? "/v3/file?sha256=" + URLEncoder.encode(hash, "UTF-8")
+			: "/download?hash=" + URLEncoder.encode(hash, "UTF-8");
+		URL url = new URL("http", serverIp, serverPort, pathAndQuery);
+		HttpURLConnection http = (HttpURLConnection) url.openConnection();
+		try {
+			http.setConnectTimeout(15000);
+			http.setReadTimeout(60000);
+			http.setRequestMethod("GET");
+			http.connect();
+			if (cancelled) {
+				logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
+				return false;
+			}
+			int code = http.getResponseCode();
+			if (code != HttpURLConnection.HTTP_OK) {
+				logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.download-failed-with-code")
+					.with("code", code)
+					.translate(translateManager));
+				return false;
+			}
+			try (InputStream in = http.getInputStream(); OutputStream out = Files.newOutputStream(destination)) {
+				byte[] buffer = new byte[1024 * 64];
+				int len;
+				while ((len = in.read(buffer)) >= 0) {
+					if (cancelled) {
+						logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));
+						return false;
+					}
+					out.write(buffer, 0, len);
+				}
+			}
+			return true;
+		} finally {
+			http.disconnect();
+		}
+	}
+
+	private static String sha256(Path path) throws IOException {
+		try (InputStream in = Files.newInputStream(path)) {
+			return DigestUtils.sha256Hex(in);
+		}
+	}
+
+	private static void moveIntoPlace(Path source, Path target) throws IOException {
+		try {
+			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException e) {
+			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+		}
 	}
 
 	public static void main(String[] args) {
 		Logger logger = Logger.getLogger("Patcher");
+		// 日志文件等 readInput() 拿到游戏目录后再挂，落到 config/SkyCraftUpdater/ 下
+		Patcher patcher = new Patcher(logger);
+		patcher.run();
+	}
+
+	private void attachFileLogger() {
+		if (filesPath == null) {
+			return;
+		}
 		try {
-			FileHandler fileHandler = new FileHandler("skycraft-updater-patcher.log");
+			Path dir = ClientData.dir(filesPath);
+			Files.createDirectories(dir);
+			FileHandler fileHandler = new FileHandler(dir.resolve(PATCHER_LOG).toString(), true);
 			fileHandler.setFormatter(new SimpleFormatter());
 			logger.addHandler(fileHandler);
 		} catch (IOException e) {
-			throw new RuntimeException(e);
+			logger.log(Level.WARNING, "Could not open " + PATCHER_LOG, e);
 		}
-
-		Patcher patcher = new Patcher(logger);
-		patcher.run();
 	}
 }

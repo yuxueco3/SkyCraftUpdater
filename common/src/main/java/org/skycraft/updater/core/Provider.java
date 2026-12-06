@@ -24,6 +24,7 @@ import org.eclipse.jetty.servlet.ServletContextHandler;
 import org.eclipse.jetty.servlet.ServletHolder;
 import org.eclipse.jetty.util.log.Log;
 import org.skycraft.updater.core.protocol.ProtocolHandler;
+import org.skycraft.updater.core.protocol.v3.UpdateJsonProvider;
 
 public final class Provider implements Runnable, Closeable {
 	private final Logger logger;
@@ -92,6 +93,11 @@ public final class Provider implements Runnable, Closeable {
 	private boolean precacheHashes() {
 		logger.log(Level.INFO, "Precaching manifest hashes...");
 		for (Protocol protocol : Protocol.values()) {
+			if (protocol != Protocol.CURRENT_PROTOCOL) {
+				// 客户端只会按 CURRENT_PROTOCOL 请求哈希；旧协议不再预热，
+				// 否则每次启动都要把整个 client/ 目录哈希两遍（当前 264 个文件 / 632 MB）
+				continue;
+			}
 			ProtocolHandler protocolHandler = protocol.getHandler();
 			if (!protocolHandler.precacheHashes(this)) return false;
 		}
@@ -133,6 +139,7 @@ public final class Provider implements Runnable, Closeable {
 				}
 			}), protocolHandler.getProtocolURL("download"));
 		}
+		registerUpdateJson(handler);
 		server.setHandler(handler);
 		try {
 			server.start();
@@ -141,6 +148,57 @@ public final class Provider implements Runnable, Closeable {
 			return false;
 		}
 		return true;
+	}
+
+	/**
+	 * 注册清单式更新（v3）的两个端点：
+	 * <ul>
+	 *   <li>GET /v3/update.json —— 直接返回 update.json 原文</li>
+	 *   <li>GET /v3/file?sha256=xxx —— 按内容寻址下发文件</li>
+	 * </ul>
+	 * update.json 不存在时返回 404，客户端会自动回退到旧协议。
+	 */
+	private void registerUpdateJson(ServletContextHandler handler) {
+		final UpdateJsonProvider provider = new UpdateJsonProvider(logger, clientPath, Paths.get("update.json"));
+
+		handler.addServlet(new ServletHolder(new HttpServlet() {
+			@Override
+			protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+				byte[] json = provider.manifest();
+				if (json == null) {
+					resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+					return;
+				}
+				resp.setContentType("application/json; charset=utf-8");
+				resp.setHeader("Cache-Control", "no-cache");
+				resp.setContentLength(json.length);
+				resp.getOutputStream().write(json);
+			}
+		}), "/v3/update.json");
+
+		handler.addServlet(new ServletHolder(new HttpServlet() {
+			@Override
+			protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+				String sha256 = req.getParameter("sha256");
+				Path path = provider.resolve(sha256);
+				if (path == null) {
+					resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+					return;
+				}
+				if (!provider.verify(path, sha256)) {
+					resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Manifest is stale, please regenerate update.json");
+					return;
+				}
+				logger.log(Level.INFO, "Sending " + path.getFileName() + " (" + sha256 + ") to client " + req.getRemoteAddr());
+				resp.setContentType("application/octet-stream");
+				resp.setHeader("X-Content-Sha256", sha256);
+				try {
+					resp.setContentLengthLong(Files.size(path));
+				} catch (IOException ignored) {
+				}
+				provider.copy(path, resp.getOutputStream());
+			}
+		}), "/v3/file");
 	}
 
 	private static class NoLog implements org.eclipse.jetty.util.log.Logger {
@@ -162,13 +220,13 @@ public final class Provider implements Runnable, Closeable {
 	}
 
 	public static void main(String[] args) {
-		if (args.length < 3) {
+		if (args.length < 4) {
 			System.err.println("Arguments: <clientPath> <manifestPath> <serverIp> <serverPort>");
 			return;
 		}
 		Logger logger = Logger.getLogger("Provider");
 		try {
-			FileHandler fileHandler = new FileHandler("skycraft-updater-provider.log");
+			FileHandler fileHandler = new FileHandler("skycraft-updater-provider.log", true);
 			fileHandler.setFormatter(new SimpleFormatter());
 			logger.addHandler(fileHandler);
 		} catch (IOException e) {

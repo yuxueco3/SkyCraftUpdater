@@ -1,8 +1,9 @@
 buildscript {
     repositories {
+        maven { url = "https://maven.minecraftforge.net" }
         maven { url = "https://files.minecraftforge.net/maven" }
-        jcenter()
         mavenCentral()
+        gradlePluginPortal()
     }
     dependencies {
         classpath "net.minecraftforge.gradle:ForgeGradle:4.1.+"
@@ -18,6 +19,10 @@ group = "${artifact_group}"
 archivesBaseName = "${artifact_basename}-${minecraft_version}"
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = "1.8"
+compileJava.options.encoding = "UTF-8"
+tasks.withType(JavaCompile) {
+    options.encoding = "UTF-8"
+}
 
 minecraft {
     mappings channel: "${mcp_channel}", version: "${mcp_mappings}"

@@ -20,6 +20,14 @@ build
 # other
 eclipse
 run
+libs
+
+# 本机调试产物 / 运维笔记（含内网信息，不入库）
+forge17/libs
+docs
+tools
+__pycache__
+*.pyc
 
 # Files from Forge MDK
 forge*changelog.txt
