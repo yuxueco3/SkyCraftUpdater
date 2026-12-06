@@ -10,6 +10,8 @@ patcher.input-read-error-dialog.message=无法解析Patcher输入，请汇报bug
 patcher.download-error-dialog.title=SkyCraft 更新器
 patcher.download-error-dialog.message=下载更新失败，请汇报bug！
 
+patcher.partial-error-dialog.message=有 %{count} 个文件下载失败，其余已更新。详情见 config/SkyCraftUpdater/skycraft-updater-patcher.log，更新器会在下次启动时重试。
+
 patcher.apply-update-error-dialog.title=SkyCraft 更新器
 patcher.apply-update-error-dialog.message=安装更新失败，请汇报bug！
 

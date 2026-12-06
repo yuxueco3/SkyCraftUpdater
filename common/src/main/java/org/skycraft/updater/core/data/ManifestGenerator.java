@@ -169,6 +169,7 @@ public final class ManifestGenerator {
 
 		long hashed = 0L;
 		long reused = 0L;
+		int unrepresentable = 0;
 		try (Stream<Path> stream = Files.walk(base)) {
 			for (Path path : (Iterable<Path>) stream::iterator) {
 				if (!Files.isRegularFile(path)) {
@@ -176,6 +177,15 @@ public final class ManifestGenerator {
 				}
 				String relative = base.relativize(path).toString().replace('\\', '/');
 				if (!include.matcher(relative).matches() || exclude.matcher(relative).matches()) {
+					continue;
+				}
+				if (!isAddressable(base, path, relative)) {
+					// 名字不是合法 UTF-8（例如从 Windows 以 GBK 解压出来的"·"）：这里能算哈希，
+					// 但写进 JSON 会变成 U+FFFD，服务端再也按名字找不回这个文件，客户端必然 404。
+					unrepresentable++;
+					logger.log(Level.WARNING, "Skipping \"" + relative.replace('\uFFFD', '?')
+						+ "\": the file name is not valid UTF-8, clients could never download it"
+						+ " (rename it to ASCII or valid UTF-8)");
 					continue;
 				}
 				long size = Files.size(path);
@@ -233,6 +243,10 @@ public final class ManifestGenerator {
 		for (UpdateFile file : files) {
 			total += file.getSize();
 		}
+		if (unrepresentable > 0) {
+			logger.log(Level.WARNING, unrepresentable + " file(s) were left out of the manifest because their names"
+				+ " are not valid UTF-8 and cannot be addressed by clients; rename them and regenerate");
+		}
 		logger.log(Level.INFO, "Wrote " + outFile + ": " + files.size() + " file(s), "
 			+ String.format("%.2f", total / 1048576.0) + " MiB, hashed " + hashed + ", reused " + reused
 			+ (changed ? "" : ", unchanged"));
@@ -240,24 +254,36 @@ public final class ManifestGenerator {
 	}
 
 	private static byte[] render(Rules rules, List<UpdateFile> files) throws IOException {
+		return renderManifest(rules.getName(), rules.getAllow(), rules.getDelete(), files);
+	}
+
+	/**
+	 * 把 policy 与文件表渲染成 update.json 的字节。
+	 *
+	 * <p>单独暴露出来，供 {@code UpdateJsonProvider} 剔除"清单里有、磁盘上没有"的条目后重新渲染。</p>
+	 *
+	 * @param name 清单名（可空，仅作展示）
+	 */
+	public static byte[] renderManifest(String name, List<String> allow, List<String> delete,
+		List<UpdateFile> files) throws IOException {
 		StringWriter out = new StringWriter();
 		JsonWriter writer = new JsonWriter(out);
 		writer.setIndent("  ");
 		writer.beginObject();
 		writer.name("schema").value(SCHEMA);
-		if (rules.getName() != null) {
-			writer.name("name").value(rules.getName());
+		if (name != null) {
+			writer.name("name").value(name);
 		}
 		writer.name("hashAlg").value("sha256");
 		writer.name("policy").beginObject();
 		writer.name("allow").beginArray();
-		for (String allow : rules.getAllow()) {
-			writer.value(allow);
+		for (String entry : allow) {
+			writer.value(entry);
 		}
 		writer.endArray();
 		writer.name("delete").beginArray();
-		for (String delete : rules.getDelete()) {
-			writer.value(delete);
+		for (String entry : delete) {
+			writer.value(entry);
 		}
 		writer.endArray();
 		writer.endObject();
@@ -276,6 +302,23 @@ public final class ManifestGenerator {
 		writer.endObject();
 		writer.flush();
 		return (out.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * 路径能不能"写进 JSON 再读回来仍然指向同一个文件"。
+	 *
+	 * <p>非法 UTF-8 的文件名（比如 Windows 上用 GBK 解压出来的 {@code ·}）在 Java 里会被解码成
+	 * U+FFFD；再按 UTF-8 编回去就和磁盘上的字节不一致，于是清单里列得出、却永远拿不到。</p>
+	 */
+	private static boolean isAddressable(Path base, Path path, String relative) {
+		if (relative.indexOf('\uFFFD') >= 0) {
+			return false;
+		}
+		try {
+			return base.resolve(relative).equals(path);
+		} catch (RuntimeException e) {
+			return false;
+		}
 	}
 
 	/** 把 glob 编译成一个「要么全匹配」的正则：** 跨目录，* 不跨目录。 */

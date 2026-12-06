@@ -5,8 +5,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
@@ -173,6 +175,7 @@ public final class UpdateJsonProvider {
 		UpdateManifest manifest = UpdateManifest.parse(json);
 
 		Map<String, Path> map = new HashMap<>();
+		List<UpdateFile> usable = new ArrayList<>();
 		int problems = 0;
 		for (UpdateFile file : manifest.getFiles()) {
 			Path path = clientPath.resolve(file.getPath()).normalize();
@@ -187,9 +190,23 @@ public final class UpdateJsonProvider {
 				continue;
 			}
 			map.put(file.getSha256(), path);
+			usable.add(file);
 		}
 
-		cachedJson = json;
+		// 不可用的条目不能再发出去：客户端拿到的每条都会 404，而补丁进程会因为一个 404 让整批更新失败。
+		if (problems > 0 && usable.isEmpty() && !manifest.getFiles().isEmpty()) {
+			// 全部条目都对不上：多半是 client/ 被清空或整体改名了。绝不能下发空清单，
+			// 否则客户端会按"清单消失即删除"把所有托管的文件全删掉。
+			throw new IOException("None of the " + problems + " entries in " + manifestPath
+				+ " exist under " + clientPath + "; refusing to serve an empty manifest");
+		}
+		cachedJson = problems == 0
+			? json
+			: ManifestGenerator.renderManifest(null, manifest.getAllow(), manifest.getDelete(), usable);
+		if (problems > 0) {
+			logger.log(Level.WARNING, "Serving update.json without " + problems
+				+ " unusable entr(ies); rename or restore those files so they become distributable");
+		}
 		cachedModified = modified;
 		cachedSize = size;
 		hashToPath = map;

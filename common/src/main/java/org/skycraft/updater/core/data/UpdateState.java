@@ -222,8 +222,23 @@ public final class UpdateState {
 			Pending value = entry.getValue();
 			Path target = clientPath.resolve(key);
 			if (!Files.isRegularFile(target)) {
-				it.remove();
+				// 上一轮要求下载/覆盖这个文件，现在它还不存在：说明补丁没成功（404、被取消、或名字根本
+				// 对不上）。这里不能直接丢弃 pending——否则每轮都会重新排队、计数永远归零，
+				// 玩家会陷入"每次启动都卡在同一个文件"的死循环。
+				value.attempts++;
 				dirty = true;
+				if (value.attempts >= MAX_ATTEMPTS) {
+					logger.log(Level.WARNING, "\"" + key + "\" is still missing after " + value.attempts
+						+ " attempt(s); no longer managing it so the game can start. Delete "
+						+ ClientData.dir(clientPath).resolve(FILE_NAME)
+						+ " to retry, or check the server copy of that file.");
+					ignored.put(key, value.hash);
+					it.remove();
+					stopped++;
+				} else {
+					logger.log(Level.WARNING, "\"" + key + "\" was not downloaded (attempt "
+						+ value.attempts + " of " + MAX_ATTEMPTS + "); it will be retried on the next launch");
+				}
 				continue;
 			}
 			String local = hash(target, value.hash.length() == 64 ? "SHA-256" : "MD5");

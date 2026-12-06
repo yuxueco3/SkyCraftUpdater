@@ -10,6 +10,8 @@ patcher.input-read-error-dialog.message=Could not read patcher input. Please rep
 patcher.download-error-dialog.title=SkyCraft Updater
 patcher.download-error-dialog.message=Download updates failed. Please report this bug!
 
+patcher.partial-error-dialog.message=%{count} file(s) could not be downloaded, the rest were updated. See config/SkyCraftUpdater/skycraft-updater-patcher.log for details; the updater will retry them on the next launch.
+
 patcher.apply-update-error-dialog.title=SkyCraft Updater
 patcher.apply-update-error-dialog.message=Apply updates failed. Please report this bug!
 

@@ -20,8 +20,10 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.logging.FileHandler;
@@ -68,6 +70,8 @@ public final class Patcher implements Runnable {
 	private Path filesPath;
 	private Map<Path, String> filesToRemove;
 	private Map<Path, String> filesToUpdate;
+	/** 最近一次 applyUpdates 里下载失败的条目数，用于选择提示文案。 */
+	private int failedFiles;
 
 	public Patcher(Logger logger) {
 		this.logger = logger;
@@ -112,12 +116,16 @@ public final class Patcher implements Runnable {
 				}
 			}
 			if (!applyUpdates()) {
-				if (!cancelled) JOptionPane.showMessageDialog(
-					mainFrame,
-					TranslateMessage.of("patcher.download-error-dialog.message").translate(translateManager),
-					TranslateMessage.of("patcher.download-error-dialog.title").translate(translateManager),
-					JOptionPane.INFORMATION_MESSAGE
-				);
+				if (!cancelled) {
+					// 部分失败也要说清楚"其余已更新"，否则玩家会以为整包都没动
+					String key = failedFiles > 0 ? "patcher.partial-error-dialog.message" : "patcher.download-error-dialog.message";
+					JOptionPane.showMessageDialog(
+						mainFrame,
+						TranslateMessage.of(key).with("count", failedFiles).translate(translateManager),
+						TranslateMessage.of("patcher.download-error-dialog.title").translate(translateManager),
+						JOptionPane.INFORMATION_MESSAGE
+					);
+				}
 				return;
 			}
 			logger.log(Level.INFO, TranslateMessage.of("patcher.updated-dialog.message").translate(translateManager));
@@ -204,6 +212,7 @@ public final class Patcher implements Runnable {
 		updateProgress(0, total);
 
 		Set<String> written = new LinkedHashSet<>();
+		List<String> failed = new ArrayList<>();
 		int done = 0;
 		try {
 			// 先下载/替换，再删旧版本：万一下载失败，客户端的更新器本身还在，不至于把唯一的 jar 删没了
@@ -215,14 +224,23 @@ public final class Patcher implements Runnable {
 				}
 				Path target = resolveTarget(entry.getKey());
 				if (target == null) {
+					failed.add(entry.getKey().toString().replace('\\', '/'));
+					updateProgress(++done, total);
 					continue;
 				}
 				logger.log(Level.INFO, TranslateMessage.of("patcher.log.updating-file")
 					.with("file", entry.getKey())
 					.translate(translateManager));
 				if (!downloadVerified(target, entry.getValue())) {
-					writeApplied(written);
-					return false;
+					if (cancelled) {
+						writeApplied(written);
+						return false;
+					}
+					// 单个文件失败不能中断整批：否则一个坏条目会让其余文件永远更新不上，
+					// 而且每次启动都卡在同一处。失败的在下一轮重试。
+					failed.add(entry.getKey().toString().replace('\\', '/'));
+					updateProgress(++done, total);
+					continue;
 				}
 				written.add(entry.getKey().toString().replace('\\', '/'));
 				updateProgress(++done, total);
@@ -231,6 +249,7 @@ public final class Patcher implements Runnable {
 			for (Map.Entry<Path, String> entry : filesToRemove.entrySet()) {
 				Path target = resolveTarget(entry.getKey());
 				if (target == null) {
+					updateProgress(++done, total);
 					continue;
 				}
 				logger.log(Level.INFO, TranslateMessage.of("patcher.log.removing-file")
@@ -245,9 +264,20 @@ public final class Patcher implements Runnable {
 		} catch (IOException e) {
 			logger.log(Level.SEVERE, TranslateMessage.of("patcher.log.apply-update-failed").translate(translateManager), e);
 			writeApplied(written);
+			failedFiles = failed.size();
 			return false;
 		}
 		writeApplied(written);
+		failedFiles = failed.size();
+		if (!failed.isEmpty()) {
+			logger.log(Level.SEVERE, failed.size() + " of " + filesToUpdate.size()
+				+ " file(s) could not be downloaded, " + written.size() + " were updated successfully");
+			for (String path : failed) {
+				logger.log(Level.SEVERE, "  failed: " + path);
+			}
+			logger.log(Level.WARNING, "The updater will retry the failed file(s) on the next launch");
+			return false;
+		}
 		return true;
 	}
 

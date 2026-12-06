@@ -665,6 +665,7 @@ public final class Updater implements Runnable {
 			return 0;
 		}
 		Path targetAbsolute = target.toAbsolutePath().normalize();
+		Path selfAbsolute = patcherPath == null ? null : patcherPath.toAbsolutePath().normalize();
 		int removed = 0;
 		for (Path path : new ArrayList<>(paths)) {
 			if (path.toAbsolutePath().normalize().equals(targetAbsolute)) {
@@ -673,6 +674,16 @@ public final class Updater implements Runnable {
 			String otherRelative = relativePath(path);
 			if (manifestPaths.contains(otherRelative)) {
 				// 服务端清单里也有它，属于正常并存，不动
+				continue;
+			}
+			if (selfAbsolute != null && path.toAbsolutePath().normalize().equals(selfAbsolute)) {
+				// 正在运行的就是它本身：这一轮还得靠它启动补丁进程（applyChanges 会把 jar 复制到
+				// temp/ 再执行），现在删掉就会直接失败。交给补丁进程在游戏退出后删。
+				logger.log(Level.INFO, "Queued stale version \"" + otherRelative
+					+ "\" (the running updater) for removal after the game exits");
+				pendingDeletes.put(Paths.get(otherRelative), "");
+				cache.remove(otherRelative);
+				paths.remove(path);
 				continue;
 			}
 			try {
