@@ -31,7 +31,7 @@ jobs:
       uses: actions/setup-java@v5
       with:
         java-version: '8'
-        distribution: 'temurin'
+        distribution: 'zulu'
 
     # ForgeGradle 4.1 写缓存文件时不建父目录，会直接抛 NoSuchFileException，
     # 先把这三个目录建好（详见 README「已知构建坑」）

@@ -52,12 +52,14 @@ public final class Updater implements Runnable {
 	private final List<String> ignores;
 	private final List<Pattern> ignorePatterns = new ArrayList<>();
 	private final Runnable exitJava;
+	private final String authKey;
+	private final boolean useHttps;
 	/** 更新器自己的 modid，小写；用于清理自我更新留下的旧 jar。 */
 	private final String selfModId;
 	private UpdateState state;
 
 	public Updater(Logger logger, InetSocketAddress address, Path patcherPath, Path clientPath, List<String> ignores, Runnable exitJava) {
-		this(logger, address, patcherPath, clientPath, ignores, exitJava, null);
+		this(logger, address, patcherPath, clientPath, ignores, exitJava, null, "");
 	}
 
 	/**
@@ -66,12 +68,24 @@ public final class Updater implements Runnable {
 	 */
 	public Updater(Logger logger, InetSocketAddress address, Path patcherPath, Path clientPath, List<String> ignores,
 				   Runnable exitJava, String selfModId) {
+		this(logger, address, patcherPath, clientPath, ignores, exitJava, selfModId, "");
+	}
+
+	public Updater(Logger logger, InetSocketAddress address, Path patcherPath, Path clientPath, List<String> ignores,
+				   Runnable exitJava, String selfModId, String authKey) {
+		this(logger, address, patcherPath, clientPath, ignores, exitJava, selfModId, authKey, false);
+	}
+
+	public Updater(Logger logger, InetSocketAddress address, Path patcherPath, Path clientPath, List<String> ignores,
+				   Runnable exitJava, String selfModId, String authKey, boolean useHttps) {
 		this.logger = logger;
 		this.address = address;
 		this.patcherPath = patcherPath;
 		this.clientPath = clientPath;
 		this.ignores = ignores;
 		this.exitJava = exitJava;
+		this.authKey = UpdateAuth.normalize(authKey);
+		this.useHttps = useHttps;
 		this.selfModId = selfModId == null || selfModId.trim().isEmpty() ? null : selfModId.trim().toLowerCase();
 		for (String pattern : ignores) {
 			// 通配符不能走 Paths.get（Windows 上 '*' 是非法字符会直接抛异常），这里只做正则预编译
@@ -146,9 +160,9 @@ public final class Updater implements Runnable {
 		try {
 			json = httpGet(V3_MANIFEST_PATH, 3000, 10000);
 		} catch (IOException e) {
-			// 服务端都连不上时不要再走旧协议：旧协议同样连不上，只会把启动再拖十几秒
-			logger.log(Level.WARNING, "Update server " + describeServer()
-				+ " unreachable, skipping update for this launch", e);
+			// 请求失败时不要再走旧协议：若是鉴权失败，回退也会失败且只会拉长启动时间
+			logger.log(Level.WARNING, "Could not fetch the update manifest from " + describeServer()
+				+ "; skipping update for this launch", e);
 			return true;
 		}
 		if (json == null) {
@@ -802,14 +816,18 @@ public final class Updater implements Runnable {
 	private byte[] httpGet(String pathAndQuery, int connectMillis, int readMillis) throws IOException {
 		HttpURLConnection http = null;
 		try {
-			URL url = new URL("http", address.getHostString(), address.getPort(), pathAndQuery);
+			URL url = new URL(useHttps ? "https" : "http", address.getHostString(), address.getPort(), pathAndQuery);
 			http = (HttpURLConnection) url.openConnection();
 			http.setConnectTimeout(connectMillis);
 			http.setReadTimeout(readMillis);
 			http.setRequestMethod("GET");
+			UpdateAuth.apply(http, authKey);
 			int code = http.getResponseCode();
 			if (code == HttpURLConnection.HTTP_NOT_FOUND) {
 				return null;
+			}
+			if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+				throw new IOException("Update server rejected the configured authKey (HTTP 401)");
 			}
 			if (code != HttpURLConnection.HTTP_OK) {
 				throw new IOException("Unexpected response code " + code + " for " + pathAndQuery);
@@ -834,7 +852,7 @@ public final class Updater implements Runnable {
 		logger.log(Level.INFO, "Downloading manifest...");
 
 		try {
-			URLConnection connection = new URL("http", address.getHostString(), address.getPort(), Protocol.CURRENT_PROTOCOL.getHandler().getProtocolURL("manifest")).openConnection();
+			URLConnection connection = new URL(useHttps ? "https" : "http", address.getHostString(), address.getPort(), Protocol.CURRENT_PROTOCOL.getHandler().getProtocolURL("manifest")).openConnection();
 			if (!(connection instanceof HttpURLConnection)) {
 				logger.log(Level.WARNING, "Could not contact update server " + describeServer());
 				return Collections.emptyMap();
@@ -842,6 +860,7 @@ public final class Updater implements Runnable {
 			HttpURLConnection http = (HttpURLConnection) connection;
 			try {
 				http.setRequestMethod("GET");
+				UpdateAuth.apply(http, authKey);
 				http.connect();
 				if (http.getResponseCode() != 200) {
 					logger.log(Level.WARNING, "Could not contact update server " + describeServer()
@@ -912,7 +931,7 @@ public final class Updater implements Runnable {
 		logger.log(Level.INFO, "Downloading category \"" + category + "\" hashes...");
 
 		try {
-			URLConnection connection = new URL("http", address.getHostString(), address.getPort(), Protocol.CURRENT_PROTOCOL.getHandler().getProtocolURL("hashes") + "?category=" + URLEncoder.encode(category, "UTF-8")).openConnection();
+			URLConnection connection = new URL(useHttps ? "https" : "http", address.getHostString(), address.getPort(), Protocol.CURRENT_PROTOCOL.getHandler().getProtocolURL("hashes") + "?category=" + URLEncoder.encode(category, "UTF-8")).openConnection();
 			if (!(connection instanceof HttpURLConnection)) {
 				logger.log(Level.WARNING, "Could not contact update server");
 				return Optional.empty();
@@ -920,6 +939,7 @@ public final class Updater implements Runnable {
 			HttpURLConnection http = (HttpURLConnection) connection;
 			try {
 				http.setRequestMethod("GET");
+				UpdateAuth.apply(http, authKey);
 				http.connect();
 				if (http.getResponseCode() != 200) {
 					logger.log(Level.WARNING, "Could not contact update server, response code = " + http.getResponseCode());
@@ -1050,9 +1070,9 @@ public final class Updater implements Runnable {
 	 * 把差异交给 Patcher 子进程执行（下载 + 校验 + 落盘），随后退出游戏。
 	 *
 	 * <p>写入 Patcher 的协议：{@code int version, UTF host, int port, UTF root,
-	 * int removeCount, (UTF path, UTF hash)*, int updateCount, (UTF path, UTF sha256)*}。
-	 * version=2 表示按内容寻址下载（/v3/file?sha256=）且下载后校验 sha256；
-	 * version=1 为旧版 md5 流程，保持向后兼容。</p>
+	 * UTF authKey, boolean useHttps, boolean contentAddressed, int removeCount, (UTF path, UTF hash)*,
+	 * int updateCount, (UTF path, UTF sha256)*}。contentAddressed 为真时走
+	 * {@code /v3/file?sha256=} 并校验 sha256；为假时保留旧版 md5 流程。</p>
 	 */
 	private void applyChanges(Map<Path, String> filesToRemove, Map<Path, String> filesToUpdate, boolean contentAddressed) {
 		if (filesToRemove.isEmpty() && filesToUpdate.isEmpty()) {
@@ -1086,10 +1106,13 @@ public final class Updater implements Runnable {
         	String javaBin = javaHome + File.separator + "bin" + File.separator + "java";
 			Process process = Runtime.getRuntime().exec(new String[] { javaBin, "-cp" , patcherCopy.toAbsolutePath().toString(), Patcher.class.getName() });
 			try (DataOutputStream stream = new DataOutputStream(process.getOutputStream())) {
-				stream.writeInt(contentAddressed ? Patcher.PROTOCOL_VERSION : 1);
+				stream.writeInt(Patcher.PROTOCOL_VERSION);
 				stream.writeUTF(address.getHostString());
 				stream.writeInt(address.getPort());
 				stream.writeUTF(clientPath.toAbsolutePath().toString());
+				stream.writeUTF(authKey);
+				stream.writeBoolean(useHttps);
+				stream.writeBoolean(contentAddressed);
 				stream.writeInt(filesToRemove.size());
 				for (Map.Entry<Path, String> entry : filesToRemove.entrySet()) {
 					stream.writeUTF(entry.getKey().toString());

@@ -92,7 +92,8 @@ public class VelocityMain {
                 logger,
 				clientPath,
 				manifestPath,
-				new InetSocketAddress(settings.getProperty(VelocityConfigProperties.LISTEN_IP), settings.getProperty(VelocityConfigProperties.LISTEN_PORT))
+				new InetSocketAddress(settings.getProperty(VelocityConfigProperties.LISTEN_IP), settings.getProperty(VelocityConfigProperties.LISTEN_PORT)),
+				settings.getProperty(VelocityConfigProperties.AUTH_KEY)
 			);
 			provider.run();
 		}

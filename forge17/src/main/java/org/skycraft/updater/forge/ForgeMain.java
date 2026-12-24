@@ -96,6 +96,8 @@ public final class ForgeMain {
 		Configs.ignores = configuration.getStringList("ignores", "general", Configs.ignores, "Ignores");
 		Configs.serverIp = configuration.getString("serverIp", "general", Configs.serverIp, "Server ip");
 		Configs.serverPort = configuration.getInt("serverPort", "general", Configs.serverPort, 0, 0xFFFF, "Server port");
+		Configs.authKey = configuration.getString("authKey", "general", Configs.authKey, "Shared key for the updater server");
+		Configs.useHttps = configuration.getBoolean("useHttps", "general", Configs.useHttps, "Use HTTPS for the updater server");
 		if (configuration.hasChanged()) {
 			configuration.save();
 		}
@@ -140,7 +142,9 @@ public final class ForgeMain {
 			clientPath,
 			ignores,
 			() -> FMLCommonHandler.instance().exitJava(0, true),
-			"updater"
+			"updater",
+			Configs.authKey,
+			Configs.useHttps
 		);
 		updater.run();
 	}
@@ -155,6 +159,10 @@ public final class ForgeMain {
 		public static String serverIp = "127.0.0.1";
 
 		public static int serverPort = 80;
+
+		public static String authKey = "";
+
+		public static boolean useHttps = false;
 	}
 
 	@ChannelHandler.Sharable

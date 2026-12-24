@@ -70,7 +70,8 @@ public final class BukkitMain extends JavaPlugin implements Listener {
 				getLogger(),
 				clientPath,
 				manifestPath,
-				new InetSocketAddress(getConfig().getString("updater.listenIp"), getConfig().getInt("updater.listenPort"))
+				new InetSocketAddress(getConfig().getString("updater.listenIp"), getConfig().getInt("updater.listenPort")),
+				getConfig().getString("updater.authKey", "")
 			);
 			provider.run();
 		}

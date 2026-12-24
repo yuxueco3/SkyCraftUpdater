@@ -45,13 +45,13 @@ import org.skycraft.updater.translate.TranslateMessage;
  * 独立进程里执行的补丁器：接收父进程通过 stdin 传入的差异清单，
  * 下载、校验、落盘，然后由父进程退出游戏。
  *
- * <p>协议 2（清单式更新）：下载地址 /v3/file?sha256=xxx，下载完成后强制校验 sha256，
- * 校验通过才用原子移动替换目标文件，失败最多重试 {@value #MAX_ATTEMPTS} 次。
- * 协议 1（旧版）：沿用 /download?hash= 与 md5，不做额外校验。</p>
+ * <p>stdin 协议 4 支持将 shared key 和 HTTPS 开关传给补丁器，并分别记录清单式/旧版下载模式；
+ * 也可读取旧版 stdin 协议 1/2/3。清单式更新下载完成后强制校验 sha256，校验通过才用
+ * 原子移动替换目标文件，失败最多重试 {@value #MAX_ATTEMPTS} 次。</p>
  */
 public final class Patcher implements Runnable {
 	/** 与 Updater 约定的 stdin 协议版本。 */
-	public static final int PROTOCOL_VERSION = 2;
+	public static final int PROTOCOL_VERSION = 4;
 	/** 客户端日志文件名，落在 {@link ClientData#DIR} 下。 */
 	public static final String PATCHER_LOG = "skycraft-updater-patcher.log";
 
@@ -67,6 +67,9 @@ public final class Patcher implements Runnable {
 	private String serverIp;
 	private int serverPort;
 	private int protocolVersion = 1;
+	private String authKey = "";
+	private boolean useHttps;
+	private boolean contentAddressed;
 	private Path filesPath;
 	private Map<Path, String> filesToRemove;
 	private Map<Path, String> filesToUpdate;
@@ -146,6 +149,15 @@ public final class Patcher implements Runnable {
 			serverIp = stream.readUTF();
 			serverPort = stream.readInt();
 			filesPath = Paths.get(stream.readUTF());
+			if (protocolVersion >= 3) {
+				authKey = stream.readUTF();
+				if (protocolVersion >= 4) {
+					useHttps = stream.readBoolean();
+				}
+				contentAddressed = stream.readBoolean();
+			} else {
+				contentAddressed = protocolVersion >= 2;
+			}
 			int filesToRemoveSize = stream.readInt();
 			filesToRemove = new HashMap<>();
 			for (int i = 0; i < filesToRemoveSize; i++) {
@@ -394,15 +406,16 @@ public final class Patcher implements Runnable {
 	}
 
 	private boolean downloadTo(Path destination, String hash) throws IOException {
-		String pathAndQuery = protocolVersion >= 2
+		String pathAndQuery = contentAddressed
 			? "/v3/file?sha256=" + URLEncoder.encode(hash, "UTF-8")
 			: "/download?hash=" + URLEncoder.encode(hash, "UTF-8");
-		URL url = new URL("http", serverIp, serverPort, pathAndQuery);
+		URL url = new URL(useHttps ? "https" : "http", serverIp, serverPort, pathAndQuery);
 		HttpURLConnection http = (HttpURLConnection) url.openConnection();
 		try {
 			http.setConnectTimeout(15000);
 			http.setReadTimeout(60000);
 			http.setRequestMethod("GET");
+			UpdateAuth.apply(http, authKey);
 			http.connect();
 			if (cancelled) {
 				logger.log(Level.INFO, TranslateMessage.of("patcher.log.update-cancelled").translate(translateManager));

@@ -48,6 +48,8 @@ public final class ForgeMain {
 	public static final ForgeConfigSpec.ConfigValue<List<? extends String>> CONFIG_IGNORES;
 	public static final ForgeConfigSpec.ConfigValue<String> CONFIG_SERVER_IP;
 	public static final ForgeConfigSpec.IntValue CONFIG_SERVER_PORT;
+	public static final ForgeConfigSpec.ConfigValue<String> CONFIG_AUTH_KEY;
+	public static final ForgeConfigSpec.BooleanValue CONFIG_USE_HTTPS;
 
 	static {
 		ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
@@ -58,6 +60,8 @@ public final class ForgeMain {
 		CONFIG_IGNORES = builder.defineListAllowEmpty(Collections.singletonList("ignores"), ArrayList::new, String.class::isInstance);
 		CONFIG_SERVER_IP = builder.define("serverIp", "127.0.0.1");
 		CONFIG_SERVER_PORT = builder.defineInRange("serverPort", 80, 0, 0xFFFF);
+		CONFIG_AUTH_KEY = builder.define("authKey", "");
+		CONFIG_USE_HTTPS = builder.define("useHttps", false);
 		builder.pop();
 
 		CONFIG = builder.build();
@@ -136,7 +140,9 @@ public final class ForgeMain {
 			FMLPaths.GAMEDIR.get(),
 			ignores,
 			() -> System.exit(0),
-			"updater"
+			"updater",
+			CONFIG_AUTH_KEY.get(),
+			CONFIG_USE_HTTPS.get()
 		);
 		updater.run();
 	}

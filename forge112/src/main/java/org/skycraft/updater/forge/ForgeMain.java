@@ -96,7 +96,9 @@ public final class ForgeMain {
 			clientPath,
 			ignores,
 			() -> FMLCommonHandler.instance().exitJava(0, true),
-			"updater"
+			"updater",
+			Configs.authKey,
+			Configs.useHttps
 		);
 		updater.run();
 	}
@@ -113,5 +115,9 @@ public final class ForgeMain {
 
 		@Config.RangeInt(min = 0, max = 0xFFFF)
 		public static int serverPort = 80;
+
+		public static String authKey = "";
+
+		public static boolean useHttps = false;
 	}
 }

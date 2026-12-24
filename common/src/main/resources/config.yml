@@ -4,5 +4,6 @@ updater:
   manifestPath: client_manifest.json
   listenIp: 0.0.0.0
   listenPort: 80
+  authKey: ""
   requireUpdater: true
   kickMessage: SkyCraft Updater is required to enter this server

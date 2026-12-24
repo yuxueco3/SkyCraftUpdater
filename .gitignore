@@ -1,33 +1,11 @@
-# eclipse
-bin
-*.launch
-.settings
-.metadata
-.classpath
-.project
-
-# idea
-out
-*.ipr
-*.iws
-*.iml
-.idea
-
 # gradle
 build
 .gradle
 
 # other
-eclipse
-run
 libs
 
-# 本机调试产物 / 运维笔记（含内网信息，不入库）
-forge17/libs
-docs
+# 本机工具及 Python 缓存
 tools
 __pycache__
 *.pyc
-
-# Files from Forge MDK
-forge*changelog.txt

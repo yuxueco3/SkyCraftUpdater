@@ -85,7 +85,9 @@ public final class EarlyUpdate {
 				gameDir,
 				config.ignores,
 				exit,
-				"updater"
+				"updater",
+				config.authKey,
+				config.useHttps
 			).run();
 			System.setProperty(CHECKED_PROPERTY, "true");
 			return true;

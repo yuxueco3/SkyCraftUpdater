@@ -19,12 +19,16 @@ public final class EarlyConfig {
 	public final boolean enableUpdate;
 	public final String serverIp;
 	public final int serverPort;
+	public final String authKey;
+	public final boolean useHttps;
 	public final List<String> ignores;
 
-	private EarlyConfig(boolean enableUpdate, String serverIp, int serverPort, List<String> ignores) {
+	private EarlyConfig(boolean enableUpdate, String serverIp, int serverPort, String authKey, boolean useHttps, List<String> ignores) {
 		this.enableUpdate = enableUpdate;
 		this.serverIp = serverIp;
 		this.serverPort = serverPort;
+		this.authKey = authKey;
+		this.useHttps = useHttps;
 		this.ignores = ignores;
 	}
 
@@ -41,6 +45,8 @@ public final class EarlyConfig {
 		boolean enableUpdate = true;
 		String serverIp = null;
 		int serverPort = 80;
+		String authKey = "";
+		boolean useHttps = false;
 		List<String> ignores = new ArrayList<>();
 
 		String section = "";
@@ -90,18 +96,24 @@ public final class EarlyConfig {
 				serverIp = value.isEmpty() ? null : value;
 			} else if ("serverPort".equals(key)) {
 				serverPort = parseInt(value, serverPort);
+			} else if ("authKey".equals(key)) {
+				authKey = value;
+			} else if ("useHttps".equals(key)) {
+				useHttps = Boolean.parseBoolean(value);
 			}
 		}
 		if (serverIp == null) {
 			return null;
 		}
-		return new EarlyConfig(enableUpdate, serverIp, serverPort, freeze(ignores));
+		return new EarlyConfig(enableUpdate, serverIp, serverPort, authKey, useHttps, freeze(ignores));
 	}
 
 	private static EarlyConfig parseToml(Path file) throws IOException {
 		boolean enableUpdate = true;
 		String serverIp = null;
 		int serverPort = 80;
+		String authKey = "";
+		boolean useHttps = false;
 		List<String> ignores = new ArrayList<>();
 
 		String section = "";
@@ -132,6 +144,11 @@ public final class EarlyConfig {
 				serverIp = parsed == null || parsed.isEmpty() ? null : parsed;
 			} else if ("serverPort".equals(key)) {
 				serverPort = parseInt(value, serverPort);
+			} else if ("authKey".equals(key)) {
+				String parsed = unquote(value);
+				authKey = parsed == null ? "" : parsed;
+			} else if ("useHttps".equals(key)) {
+				useHttps = "true".equalsIgnoreCase(value);
 			} else if ("ignores".equals(key)) {
 				ignores = parseTomlArray(value);
 			}
@@ -139,7 +156,7 @@ public final class EarlyConfig {
 		if (serverIp == null) {
 			return null;
 		}
-		return new EarlyConfig(enableUpdate, serverIp, serverPort, freeze(ignores));
+		return new EarlyConfig(enableUpdate, serverIp, serverPort, authKey, useHttps, freeze(ignores));
 	}
 
 	private static List<String> parseTomlArray(String value) {

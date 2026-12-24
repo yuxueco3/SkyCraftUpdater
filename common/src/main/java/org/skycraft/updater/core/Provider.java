@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.EnumSet;
 import java.util.logging.FileHandler;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -17,10 +18,18 @@ import java.util.logging.SimpleFormatter;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import javax.servlet.DispatcherType;
+import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
 import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.handler.ErrorHandler;
 import org.eclipse.jetty.servlet.ServletContextHandler;
+import org.eclipse.jetty.servlet.FilterHolder;
 import org.eclipse.jetty.servlet.ServletHolder;
 import org.eclipse.jetty.util.log.Log;
 import org.skycraft.updater.core.protocol.ProtocolHandler;
@@ -31,13 +40,19 @@ public final class Provider implements Runnable, Closeable {
 	private final Path clientPath;
 	private final Path manifestPath;
 	private final InetSocketAddress address;
+	private final String authKey;
 	private Server server;
 
 	public Provider(Logger logger, Path clientPath, Path manifestPath, InetSocketAddress address) {
+		this(logger, clientPath, manifestPath, address, "");
+	}
+
+	public Provider(Logger logger, Path clientPath, Path manifestPath, InetSocketAddress address, String authKey) {
 		this.logger = logger;
 		this.clientPath = clientPath;
 		this.manifestPath = manifestPath;
 		this.address = address;
+		this.authKey = UpdateAuth.normalize(authKey);
 	}
 
 	public Logger getLogger() {
@@ -112,6 +127,28 @@ public final class Provider implements Runnable, Closeable {
 			address.getPort()
 		));
 		ServletContextHandler handler = new ServletContextHandler();
+		handler.addFilter(new FilterHolder(new Filter() {
+			@Override
+			public void init(FilterConfig filterConfig) {
+			}
+
+			@Override
+			public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+				throws IOException, ServletException {
+				HttpServletRequest httpRequest = (HttpServletRequest) request;
+				HttpServletResponse httpResponse = (HttpServletResponse) response;
+				if (!UpdateAuth.matches(authKey, httpRequest.getHeader(UpdateAuth.HEADER))) {
+					httpResponse.setHeader("Cache-Control", "no-store");
+					httpResponse.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Invalid updater key");
+					return;
+				}
+				chain.doFilter(request, response);
+			}
+
+			@Override
+			public void destroy() {
+			}
+		}), "/*", EnumSet.of(DispatcherType.REQUEST));
 		handler.setErrorHandler(new ErrorHandler() {
 			@Override
 			public void doError(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response) {
@@ -221,7 +258,7 @@ public final class Provider implements Runnable, Closeable {
 
 	public static void main(String[] args) {
 		if (args.length < 4) {
-			System.err.println("Arguments: <clientPath> <manifestPath> <serverIp> <serverPort>");
+			System.err.println("Arguments: <clientPath> <manifestPath> <serverIp> <serverPort> [authKey]");
 			return;
 		}
 		Logger logger = Logger.getLogger("Provider");
@@ -259,7 +296,8 @@ public final class Provider implements Runnable, Closeable {
 			logger,
 			clientPath,
 			manifestPath,
-			new InetSocketAddress(serverIp, serverPort)
+			new InetSocketAddress(serverIp, serverPort),
+			args.length >= 5 ? args[4] : ""
 		);
 		provider.run();
 	}
