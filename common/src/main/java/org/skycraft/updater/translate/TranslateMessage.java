@@ -5,23 +5,17 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class TranslateMessage {
-	private final String language;
 	private final String key;
 	private final Map<String, String> parameters;
 
-	private TranslateMessage(String language, String key) {
+	private TranslateMessage(String key) {
 		Objects.requireNonNull(key);
-		this.language = language;
 		this.key = key;
 		this.parameters = new HashMap<>();
 	}
 
 	public static TranslateMessage of(String key) {
-		return new TranslateMessage(null, key);
-	}
-
-	public static TranslateMessage of(String language, String key) {
-		return new TranslateMessage(language, key);
+		return new TranslateMessage(key);
 	}
 
 	public TranslateMessage with(String parameter, Object value) {
@@ -29,16 +23,7 @@ public final class TranslateMessage {
 		return this;
 	}
 
-	public TranslateMessage with(String parameter, String value) {
-		parameters.put(parameter, value);
-		return this;
-	}
-
 	public String translate(TranslateManager translateManager) {
-		if (language == null) {
-			return translateManager.translateKey(key, parameters);
-		} else {
-			return translateManager.translateKey(language, key, parameters);
-		}
+		return translateManager.translateKey(java.util.Locale.getDefault().toLanguageTag(), key, parameters);
 	}
 }

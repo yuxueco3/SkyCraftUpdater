@@ -11,21 +11,14 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class LanguagePackage {
-	private final String language;
 	private final Map<String, String> translateMap;
 
-	public LanguagePackage(String language, Map<String, String> translateMap) {
-		Objects.requireNonNull(language);
+	public LanguagePackage(Map<String, String> translateMap) {
 		Objects.requireNonNull(translateMap);
-		this.language = language;
 		this.translateMap = new HashMap<>(translateMap);
 	}
 
-	public String getLanguage() {
-		return language;
-	}
-
-	public static Optional<LanguagePackage> loadLanguagePackage(Logger logger, String language, Reader reader) {
+	public static Optional<LanguagePackage> loadLanguagePackage(Logger logger, Reader reader) {
 		Map<String, String> translateMap = new HashMap<>();
 		try (BufferedReader bufferedReader = new BufferedReader(reader)) {
 			String line;
@@ -42,8 +35,7 @@ public final class LanguagePackage {
 			logger.log(Level.WARNING, "Error occurred while loading language file", e);
 			return Optional.empty();
 		}
-		LanguagePackage langPak = new LanguagePackage(language, translateMap);
-		return Optional.of(langPak);
+		return Optional.of(new LanguagePackage(translateMap));
 	}
 
 	public String translateKey(String key, Map<String, String> parameters) {

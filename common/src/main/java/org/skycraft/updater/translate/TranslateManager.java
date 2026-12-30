@@ -4,9 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -31,22 +29,6 @@ public final class TranslateManager {
 		return Optional.ofNullable(Optional.ofNullable(langPakMap.get(language)).orElseGet(() -> langPakMap.get(defaultLanguage)));
 	}
 
-	public String translateKey(String key) {
-		return translateKey(key, Collections.emptyMap());
-	}
-
-	public String translateKey(String key, String... parameters) {
-		Map<String, String> map = new HashMap<>();
-		for (int i = 0; i < parameters.length; i++) {
-			map.put(Integer.toString(i + 1), parameters[i]);
-		}
-		return translateKey(Locale.getDefault().toLanguageTag(), key, map);
-	}
-
-	public String translateKey(String key, Map<String, String> parameters) {
-		return translateKey(Locale.getDefault().toLanguageTag(), key, parameters);
-	}
-
 	public String translateKey(String language, String key, Map<String, String> parameters) {
 		return getLanguagePackage(language).map(langPak -> langPak.translateKey(key, parameters)).orElse(key);
 	}
@@ -61,7 +43,7 @@ public final class TranslateManager {
 			InputStream inputStream = TranslateManager.class.getClassLoader().getResourceAsStream("lang/" + language + ".lang");
 			if (inputStream != null) {
 				try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
-					LanguagePackage.loadLanguagePackage(logger, language, reader).ifPresent(langPak -> langPakMap.put(language, langPak));
+					LanguagePackage.loadLanguagePackage(logger, reader).ifPresent(langPak -> langPakMap.put(language, langPak));
 				} catch (IOException e) {
 					logger.log(Level.WARNING, "Error occurred while loading language file", e);
 				}

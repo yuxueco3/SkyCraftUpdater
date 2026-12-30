@@ -8,7 +8,13 @@ public final class PathUtils {
 
 	}
 
-	public static boolean matchWildcard(String path, String pattern) {
+	/**
+	 * 把通配符模式编译成正则，便于反复匹配同一模式（例如每个清单条目都要比对 ignores 时）。
+	 *
+	 * <p>语义与 {@link #matchWildcard(String, String)} 完全一致：模式不以 / 开头时会被当作
+	 * "任意路径结尾"处理，所以只写文件名（{@code defaultserverlist-1.7.4.jar}）也能命中。</p>
+	 */
+	public static Pattern compileWildcard(String pattern) {
 		StringBuilder plainString = new StringBuilder();
 		StringBuilder regexBuilder = new StringBuilder();
 		Parser patternParser = new Parser(pattern);
@@ -54,7 +60,11 @@ public final class PathUtils {
 			plainString.setLength(0);
 			regexBuilder.append("([/\\\\].*)?");
 		}
-		return Pattern.compile(regexBuilder.toString()).matcher(path).matches();
+		return Pattern.compile(regexBuilder.toString());
+	}
+
+	public static boolean matchWildcard(String path, String pattern) {
+		return compileWildcard(pattern).matcher(path).matches();
 	}
 
 	private static final class Parser {

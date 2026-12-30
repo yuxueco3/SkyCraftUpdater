@@ -1,13 +1,8 @@
 apply plugin: "java-library"
 
-version = "${version_major}.${version_minor}.${version_patch}"
-group = "${artifact_group}"
 archivesBaseName = "${artifact_basename}-common"
 
-sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = "1.8"
-
 repositories {
-    jcenter()
     mavenCentral()
     maven {
         name = "Spigot maven"
@@ -19,7 +14,7 @@ repositories {
     }
     maven {
         name "Velocity maven"
-        url = "https://repo.velocitypowered.com/snapshots/"
+        url = "https://repo.papermc.io/repository/maven-public/"
     }
 }
 
@@ -40,13 +35,11 @@ processResources {
     inputs.property "version", project.version
 
     from(sourceSets.main.resources.srcDirs) {
-        include "plugin.yml"
-        include "velocity-plugin.json"
-
+        include "plugin.yml", "velocity-plugin.json"
         expand "version": project.version
     }
 
     from(sourceSets.main.resources.srcDirs) {
-        exclude "plugin.yml"
+        exclude "plugin.yml", "velocity-plugin.json"
     }
 }
